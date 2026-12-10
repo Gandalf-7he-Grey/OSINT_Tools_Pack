@@ -72,13 +72,17 @@ A successful AXFR is a serious misconfiguration: it hands out the entire zone. M
 ./http_headers_audit/http_headers_audit.sh example.com
 ./http_headers_audit/http_headers_audit.sh -i 203.0.113.10     # finds domains on that IP
 ./http_headers_audit/http_headers_audit.sh -d example.com -i 203.0.113.10
+./http_headers_audit/http_headers_audit.sh 203.0.113.10:8080   # custom port
+./http_headers_audit/http_headers_audit.sh -d example.com:8443 -i 203.0.113.10:8443
+./http_headers_audit/http_headers_audit.sh -p 8080 example.com # default port for targets without one
 ./http_headers_audit/http_headers_audit.sh -L -o report.txt example.com
 ```
 
 | Option | Meaning |
 |---|---|
-| `-d, --domain NAME` | Target domain |
-| `-i, --ip ADDR` | Target IP address |
+| `-d, --domain NAME[:PORT]` | Target domain |
+| `-i, --ip ADDR[:PORT]` | Target IP address (IPv6 needs brackets with a port: `[::1]:8443`) |
+| `-p, --port PORT` | Default port for targets that have none of their own |
 | `-o, --output FILE` | Report file (default `raw/headers/<target>_headers_report.txt`) |
 | `-L, --follow` | Audit the final page after following redirects |
 | `-t, --timeout SEC` | Request timeout, default 10 |
@@ -86,7 +90,9 @@ A successful AXFR is a serious misconfiguration: it hands out the entire zone. M
 
 The report has four sections: HTTPS response headers, HTTP response headers, the HTTP to HTTPS redirect verdict (301/308 good, 302/307 temporary, 200 means no HTTPS enforcement), and an audit of eight security headers (HSTS, CSP, X-Frame-Options, X-Content-Type-Options, Referrer-Policy, Permissions-Policy, COOP, COEP) with a risk rating and impact for each missing one.
 
-Note: the IP to domain lookup sends the IP to `api.hackertarget.com`. On shared or CDN IPs it can return many unrelated domains. When run non-interactively (piped, cron) no questions are asked.
+Custom ports: a port given for one target is reused for the target discovered from it (for example a domain found on `203.0.113.10:8080` is audited on 8080). On a custom port both `http://` and `https://` are tried on that same port, so the redirect check only reflects that port. If HTTPS gets no answer, the security-header audit falls back to the plain-HTTP response and says so (HSTS only applies over HTTPS).
+
+Note: the IP to domain lookup sends the IP (never the port) to `api.hackertarget.com`. On shared or CDN IPs it can return many unrelated domains. When run non-interactively (piped, cron) no questions are asked.
 
 ### Whois / IP info
 

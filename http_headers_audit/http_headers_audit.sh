@@ -1,19 +1,21 @@
 #!/usr/bin/env bash
 # http_headers_audit.sh — passive HTTP(S) header fingerprinting, redirect check
-# and security-header audit. Accepts a domain, an IP, or both. If only one is
-# given it can discover the other (IP -> domains, domain -> IPs) and ask which
-# one to use. Saves ONE report file.
+# and security-header audit. Accepts a domain, an IP, or both, each with an
+# optional custom port (host:port). If only one is given it can discover the
+# other (IP -> domains, domain -> IPs) and ask which one to use.
+# Saves ONE report file.
 
 set -uo pipefail
 
-VERSION="3.0"
+VERSION="4.0"
 OUTFILE=""
 FOLLOW=0
 TIMEOUT=10
-DOMAIN=""
-IP=""
+DOMAIN=""; DPORT=""
+IP="";     IPORT=""
+DEFAULT_PORT=""
 INSECURE=()
-TARGETS=()   # hosts to audit, in order
+TARGETS=()   # entries are "host|port" (port may be empty)
 NOTES=()     # discovery notes shown in the report
 
 # header | risk | impact if missing
@@ -30,13 +32,20 @@ SECURITY_HEADERS=(
 
 usage() {
   cat <<EOF
-Usage: $(basename "$0") [options] [domain-or-ip]
+Usage: $(basename "$0") [options] [domain-or-ip[:port]]
 
 Passive HTTP fingerprinting. Performs:
   1. Fetch HTTPS and HTTP response headers
   2. Check whether HTTP redirects to HTTPS (and how)
   3. Audit security headers (present / missing + risk and impact)
 Everything is saved to a single report file.
+
+Custom ports:
+  Append :PORT to a domain or IP, anywhere a target is accepted:
+    example.com:8443      203.0.113.10:8080      [2001:db8::1]:8443
+  IPv6 addresses need [brackets] when a port is given.
+  If a port is given for one target, it is reused for the target discovered
+  from it (e.g. 203.0.113.10:8080 -> domain found on that IP is audited on 8080).
 
 Interactive mode (no target given):
   You are asked for a Domain and an IP. Fill in one or both.
@@ -47,28 +56,32 @@ Interactive mode (no target given):
                    want to audit the IP too, and lets you pick if several.
 
 Options:
-  -d, --domain NAME   Target domain
-  -i, --ip ADDR       Target IP address
-  -o, --output FILE   Report file (default: raw/headers/<target>_headers_report.txt)
-  -L, --follow        Audit the final page after following redirects
-  -t, --timeout SEC   Request timeout in seconds (default: $TIMEOUT)
-  -k, --insecure      Ignore TLS certificate errors (always on for IP targets)
-  -h, --help          Show this help and exit
-  -V, --version       Show version and exit
+  -d, --domain NAME[:PORT]  Target domain
+  -i, --ip ADDR[:PORT]      Target IP address
+  -p, --port PORT           Default port for targets that have none of their own
+  -o, --output FILE         Report file (default: raw/headers/<target>_headers_report.txt)
+  -L, --follow              Audit the final page after following redirects
+  -t, --timeout SEC         Request timeout in seconds (default: $TIMEOUT)
+  -k, --insecure            Ignore TLS certificate errors (always on for IP targets)
+  -h, --help                Show this help and exit
+  -V, --version             Show version and exit
 
 A bare positional argument is auto-detected as an IP or a domain.
 
 Notes:
-  - The IP -> domain step sends the IP to api.hackertarget.com (free reverse-IP
-    lookup). Shared/CDN IPs can return many unrelated domains.
+  - With a custom port, both http:// and https:// are tried on that same port,
+    so the "HTTP -> HTTPS redirect" check only reflects that port.
+  - The IP -> domain step sends the IP (no port) to api.hackertarget.com
+    (free reverse-IP lookup). Shared/CDN IPs can return unrelated domains.
   - Without a terminal (piped/cron) no questions are asked; only the targets you
     supplied are audited.
 
 Examples:
-  $(basename "$0")                      # asks for domain and IP
+  $(basename "$0")                              # asks for domain and IP
   $(basename "$0") example.com
-  $(basename "$0") -i 203.0.113.10      # finds domains on that IP, asks which
-  $(basename "$0") -d example.com -i 203.0.113.10
+  $(basename "$0") 203.0.113.10:8080            # custom port, finds domains, asks which
+  $(basename "$0") -d example.com:8443 -i 203.0.113.10:8443
+  $(basename "$0") -p 8080 example.com
   $(basename "$0") -L -o report.txt example.com
 
 Only run against targets you are authorized to test.
@@ -77,7 +90,7 @@ EOF
 
 die() { echo "[!] $*" >&2; exit 1; }
 
-# ─── validation helpers ────────────────────────────────────────────────────
+# ─── validation / parsing helpers ──────────────────────────────────────────
 is_ip() {
   local v4='^([0-9]{1,3}\.){3}[0-9]{1,3}$'
   [[ "$1" =~ $v4 ]] || [[ "$1" =~ ^[0-9A-Fa-f:]+$ && "$1" == *:*:* ]]
@@ -91,27 +104,59 @@ clean_host() {
   h="${h#http://}"; h="${h#https://}"; h="${h%%/*}"; h="${h//[[:space:]]/}"
   printf '%s' "$h"
 }
+valid_port() { [[ "$1" =~ ^[0-9]+$ ]] && (( 10#$1 >= 1 && 10#$1 <= 65535 )); }
 
-# ─── argument parsing ──────────────────────────────────────────────────────
+# parse_hostport "input" -> sets PH_HOST / PH_PORT; returns 1 on a bad port
+parse_hostport() {
+  local h re6p='^\[([^]]+)\]:([0-9]+)$' re6='^\[([^]]+)\]$'
+  h="$(clean_host "$1")"; PH_HOST="$h"; PH_PORT=""
+  if   [[ "$h" =~ $re6p ]]; then PH_HOST="${BASH_REMATCH[1]}"; PH_PORT="${BASH_REMATCH[2]}"
+  elif [[ "$h" =~ $re6  ]]; then PH_HOST="${BASH_REMATCH[1]}"
+  elif [[ "$h" == *:* && "$h" != *:*:* ]]; then PH_HOST="${h%:*}"; PH_PORT="${h##*:}"
+  fi
+  if [[ -n "$PH_PORT" ]]; then
+    valid_port "$PH_PORT" || return 1
+    PH_PORT=$((10#$PH_PORT))
+  fi
+  return 0
+}
+
+fmt_target() {   # fmt_target host port -> host, host:port or [v6]:port
+  local h="$1" p="$2"
+  [[ "$h" == *:* && -n "$p" ]] && h="[$h]"
+  printf '%s%s' "$h" "${p:+:$p}"
+}
+
+# set_target "input" -> classifies as IP or domain and stores host/port
 set_target() {
-  local h; h="$(clean_host "$1")"
-  if is_ip "$h"; then
-    [[ -z "$IP" ]] || die "Only one IP allowed."; IP="$h"
-  elif is_domain "$h"; then
-    [[ -z "$DOMAIN" ]] || die "Only one domain allowed."; DOMAIN="$h"
+  parse_hostport "$1" || die "Invalid port in '$1' (must be 1-65535)."
+  if is_ip "$PH_HOST"; then
+    [[ -z "$IP" ]] || die "Only one IP allowed."
+    IP="$PH_HOST"; IPORT="$PH_PORT"
+  elif is_domain "$PH_HOST"; then
+    [[ -z "$DOMAIN" ]] || die "Only one domain allowed."
+    DOMAIN="$PH_HOST"; DPORT="$PH_PORT"
   else
     die "'$1' is not a valid domain or IP."
   fi
 }
 
+# ─── argument parsing ──────────────────────────────────────────────────────
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help)    usage; exit 0 ;;
     -V|--version) echo "$(basename "$0") $VERSION"; exit 0 ;;
     -d|--domain)  [[ $# -ge 2 ]] || die "$1 needs a value"
-                  DOMAIN="$(clean_host "$2")"; is_domain "$DOMAIN" || die "Invalid domain: $2"; shift 2 ;;
+                  parse_hostport "$2" || die "Invalid port in '$2'."
+                  is_domain "$PH_HOST" || die "Invalid domain: $2"
+                  DOMAIN="$PH_HOST"; DPORT="$PH_PORT"; shift 2 ;;
     -i|--ip)      [[ $# -ge 2 ]] || die "$1 needs a value"
-                  IP="$(clean_host "$2")"; is_ip "$IP" || die "Invalid IP: $2"; shift 2 ;;
+                  parse_hostport "$2" || die "Invalid port in '$2'."
+                  is_ip "$PH_HOST" || die "Invalid IP: $2"
+                  IP="$PH_HOST"; IPORT="$PH_PORT"; shift 2 ;;
+    -p|--port)    [[ $# -ge 2 ]] || die "$1 needs a value"
+                  valid_port "$2" || die "Invalid port: $2 (must be 1-65535)"
+                  DEFAULT_PORT=$((10#$2)); shift 2 ;;
     -o|--output)  [[ $# -ge 2 ]] || die "$1 needs a value"; OUTFILE="$2"; shift 2 ;;
     -t|--timeout) [[ $# -ge 2 ]] || die "$1 needs a value"; TIMEOUT="$2"; shift 2 ;;
     -L|--follow)  FOLLOW=1; shift ;;
@@ -189,16 +234,22 @@ ips_for_domain() {
 if [[ -z "$DOMAIN" && -z "$IP" ]]; then
   [[ $INTERACTIVE -eq 1 ]] || die "No target provided. Use -h for help."
   echo "${B}Enter a domain, an IP, or both (leave one empty to skip it).${N}"
-  read -rp "Domain: " d_in; read -rp "IP address: " i_in
-  d_in="$(clean_host "$d_in")"; i_in="$(clean_host "$i_in")"
-  [[ -z "$d_in" || -n "$(is_domain "$d_in" && echo ok)" ]] || die "Invalid domain: $d_in"
-  [[ -z "$i_in" || -n "$(is_ip "$i_in" && echo ok)" ]] || die "Invalid IP: $i_in"
-  DOMAIN="$d_in"; IP="$i_in"
+  echo "${D}A custom port can be added as :PORT, e.g. example.com:8443 or 203.0.113.10:8080${N}"
+  read -rp "Domain: " d_in
+  read -rp "IP address: " i_in
+  [[ -z "$d_in" ]] || set_target "$d_in"
+  [[ -z "$i_in" ]] || set_target "$i_in"
   [[ -n "$DOMAIN" || -n "$IP" ]] || die "You must enter a domain or an IP."
 fi
 
-[[ -n "$DOMAIN" ]] && TARGETS+=("$DOMAIN")
-[[ -n "$IP" ]] && TARGETS+=("$IP")
+# Apply default port to targets without their own
+if [[ -n "$DEFAULT_PORT" ]]; then
+  [[ -n "$DOMAIN" && -z "$DPORT" ]] && DPORT="$DEFAULT_PORT"
+  [[ -n "$IP" && -z "$IPORT" ]] && IPORT="$DEFAULT_PORT"
+fi
+
+[[ -n "$DOMAIN" ]] && TARGETS+=("$DOMAIN|$DPORT")
+[[ -n "$IP" ]] && TARGETS+=("$IP|$IPORT")
 
 if [[ -n "$IP" && -z "$DOMAIN" ]]; then
   # Only IP given -> offer to find domains on it
@@ -215,12 +266,13 @@ if [[ -n "$IP" && -z "$DOMAIN" ]]; then
           echo "Found 1 domain: ${B}${found[0]}${N}"
           confirm "Audit ${found[0]} too?" && CHOICE="${found[0]}" || CHOICE=""
         else
-          (( ${#found[@]} > 1 )) && echo "${Y}Note: shared/CDN IPs may list unrelated domains.${N}"
+          echo "${Y}Note: shared/CDN IPs may list unrelated domains.${N}"
           menu "Found ${#found[@]} domains on $IP — pick one to audit:" "${found[@]}"
         fi
         if [[ -n "$CHOICE" ]]; then
-          DOMAIN="$CHOICE"; TARGETS=("$DOMAIN" "$IP")
-          NOTES+=("Domain selected for audit: $DOMAIN")
+          DOMAIN="$CHOICE"; DPORT="$IPORT"
+          TARGETS=("$DOMAIN|$DPORT" "$IP|$IPORT")
+          NOTES+=("Domain selected for audit: $(fmt_target "$DOMAIN" "$DPORT")")
         fi
       fi
     fi
@@ -243,8 +295,9 @@ elif [[ -n "$DOMAIN" && -z "$IP" ]]; then
           menu "$DOMAIN resolves to ${#found[@]} IPs — pick one to audit:" "${found[@]}"
         fi
         if [[ -n "$CHOICE" ]]; then
-          IP="$CHOICE"; TARGETS+=("$IP")
-          NOTES+=("IP selected for audit: $IP")
+          IP="$CHOICE"; IPORT="$DPORT"
+          TARGETS+=("$IP|$IPORT")
+          NOTES+=("IP selected for audit: $(fmt_target "$IP" "$IPORT")")
         fi
       fi
     fi
@@ -253,8 +306,10 @@ elif [[ -n "$DOMAIN" && -z "$IP" ]]; then
   fi
 fi
 
-BASE="${DOMAIN:-$IP}"
-[[ -n "$OUTFILE" ]] || OUTFILE="raw/headers/${BASE//:/_}_headers_report.txt"
+if [[ -z "$OUTFILE" ]]; then
+  if [[ -n "$DOMAIN" ]]; then BASE="$DOMAIN${DPORT:+_$DPORT}"; else BASE="$IP${IPORT:+_$IPORT}"; fi
+  OUTFILE="raw/headers/${BASE//:/_}_headers_report.txt"
+fi
 mkdir -p "$(dirname "$OUTFILE")" || die "Cannot create directory for $OUTFILE"
 
 # ─── report ────────────────────────────────────────────────────────────────
@@ -270,26 +325,29 @@ risk_color() {
 }
 
 audit_host() {
-  local host="$1" url_host="$1" https_hdrs http_hdrs audit_src status location code verdict
+  local host="$1" port="$2" label url_host https_hdrs http_hdrs audit_src status location code verdict
   local present=0 missing=0 opts
-  [[ "$host" == *:* ]] && url_host="[$host]"
+  label="$(fmt_target "$host" "$port")"
+  url_host="$host"; [[ "$host" == *:* ]] && url_host="[$host]"
+  url_host="${url_host}${port:+:$port}"
   opts=(-sI --max-time "$TIMEOUT" "${INSECURE[@]}")
   is_ip "$host" && opts+=(-k)   # IP targets rarely match the certificate
 
   https_hdrs=$(curl "${opts[@]}" "https://$url_host" | tr -d '\r') || true
   http_hdrs=$(curl "${opts[@]}" "http://$url_host" | tr -d '\r') || true
 
-  printf '\n%s▶ TARGET: %s%s\n' "$B" "$host" "$N"
+  printf '\n%s▶ TARGET: %s%s\n' "$B" "$label" "$N"
 
-  section "1. HTTPS response headers  (https://$host)"
+  section "1. HTTPS response headers  (https://$label)"
   if [[ -n "$https_hdrs" ]]; then printf '%s\n' "$https_hdrs" | sed '/^$/d;s/^/  /'
   else printf '  %sNo response%s\n' "$R" "$N"; fi
 
-  section "2. HTTP response headers  (http://$host)"
+  section "2. HTTP response headers  (http://$label)"
   if [[ -n "$http_hdrs" ]]; then printf '%s\n' "$http_hdrs" | sed '/^$/d;s/^/  /'
   else printf '  %sNo response%s\n' "$R" "$N"; fi
 
   section "3. HTTP → HTTPS redirect check"
+  [[ -n "$port" ]] && printf '  %s(custom port %s: both schemes tried on this port only)%s\n' "$D" "$port" "$N"
   if [[ -z "$http_hdrs" ]]; then
     printf '  HTTP not reachable (no response).\n'
   else
@@ -315,8 +373,13 @@ audit_host() {
     printf '  %s(auditing the first HTTPS response; use -L to follow redirects)%s\n\n' "$D" "$N"
   fi
 
+  if [[ -z "$audit_src" && -n "$http_hdrs" ]]; then
+    audit_src="$http_hdrs"
+    printf '  %sHTTPS unavailable — auditing the plain-HTTP response instead (HSTS only applies over HTTPS).%s\n\n' "$Y" "$N"
+  fi
+
   if [[ -z "$audit_src" ]]; then
-    printf '  %sNo HTTPS response — cannot audit.%s\n' "$R" "$N"
+    printf '  %sNo HTTP(S) response — cannot audit.%s\n' "$R" "$N"
   else
     local entry name risk impact value
     for entry in "${SECURITY_HEADERS[@]}"; do
@@ -337,15 +400,16 @@ audit_host() {
 }
 
 report() {
-  local t n
+  local t n labels=()
+  for t in "${TARGETS[@]}"; do labels+=("$(fmt_target "${t%%|*}" "${t#*|}")"); done
   printf '%s╔══════════════════════════════════════════════════════════════════════╗%s\n' "$B" "$N"
   printf '%s║  HTTP SECURITY HEADER REPORT%-41s║%s\n' "$B" "" "$N"
   printf '%s╚══════════════════════════════════════════════════════════════════════╝%s\n' "$B" "$N"
-  printf '  Targets : %s\n' "${TARGETS[*]}"
+  printf '  Targets : %s\n' "${labels[*]}"
   printf '  Date    : %s\n' "$(date '+%Y-%m-%d %H:%M:%S %Z')"
   for n in "${NOTES[@]+"${NOTES[@]}"}"; do printf '  Note    : %s\n' "$n"; done
 
-  for t in "${TARGETS[@]}"; do audit_host "$t"; done
+  for t in "${TARGETS[@]}"; do audit_host "${t%%|*}" "${t#*|}"; done
 
   section "Done"
   printf '  Report saved to: %s\n\n' "$OUTFILE"
