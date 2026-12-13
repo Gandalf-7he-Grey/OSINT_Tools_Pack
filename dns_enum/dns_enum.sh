@@ -16,9 +16,11 @@ ARGUMENTS
   target       Domain name (example.com). A pasted URL is cleaned automatically.
                IP addresses are not accepted. If omitted, the script asks for
                the domain (the TARGET environment variable is also honoured).
-  output_dir   Folder to save results in. If omitted, the script asks for the
-               folder and a filename; pressing Enter on both uses the defaults
-               (raw/dns and records.txt).
+  output_dir   Folder to save results in. If given, nothing is asked and the
+               default filename is used. If omitted, the script asks whether to
+               save; if yes it asks for a folder and filename, pre-filled with
+               suggestions (raw/dns and <domain>_records.txt). Press Tab while
+               typing a folder name to complete it.
 
 OPTIONS
   -h, --help   Show this help and exit.
@@ -32,14 +34,14 @@ SCREEN OUTPUT
   Colours are used only on a terminal; set NO_COLOR=1 to disable them.
 
 OUTPUT FILES (in the output folder)
-  <filename>     Plain prefixed records, easy to grep (default: records.txt)
+  <filename>     Plain prefixed records, easy to grep (default: <domain>_records.txt)
   report.txt     The same readable report shown on screen, without colours
   host_all.txt   Raw output of the host command
   dig_any.txt    Raw output of dig ANY
 
 EXAMPLES
   ./dns_enum.sh                          # interactive
-  ./dns_enum.sh example.com              # asks only where to save
+  ./dns_enum.sh example.com              # asks whether/where to save
   ./dns_enum.sh example.com raw/dns      # no prompts at all
   TARGET=example.com ./dns_enum.sh
 
@@ -80,13 +82,23 @@ if is_ip "$TARGET"; then
   exit 1
 fi
 
-# Ask where to save (Enter = defaults: raw/dns and records.txt); skipped if output_dir was passed as an argument
-RECORDS_NAME="records.txt"
+# Ask whether to save output files. Folder and filename are pre-filled with suggestions
+# and support Tab completion. Skipped (saves with defaults) if output_dir was passed as an argument.
+DEFAULT_DIR="raw/dns"
+DEFAULT_NAME="${TARGET//[^A-Za-z0-9._-]/_}_records.txt"
+RECORDS_NAME="$DEFAULT_NAME"
+SAVE=yes
 if [[ -z "${2:-}" ]]; then
-  read -rp "Save output to which folder? [${OUT}]: " ans_dir || ans_dir=""
-  read -rp "Output filename? [${RECORDS_NAME}]: " ans_name || ans_name=""
-  [[ -n "$ans_dir" ]] && OUT="${ans_dir/#\~/$HOME}"
-  [[ -n "$ans_name" ]] && RECORDS_NAME="${ans_name##*/}"
+  read -rp "Save output to files? [Y/n]: " ans_save || ans_save=""
+  case "${ans_save,,}" in n|no) SAVE=no ;; esac
+  if [[ "$SAVE" == yes ]]; then
+    echo "  (Edit the suggestions below. Press Tab to complete folder names.)" >&2
+    read -r -e -i "$DEFAULT_DIR" -p "  Folder    : " ans_dir || ans_dir=""
+    [[ -n "$ans_dir" ]] && OUT="${ans_dir/#\~/$HOME}"
+    # Run inside the chosen folder (if it exists) so Tab completes names that live there
+    ans_name=$(cd "$OUT" 2>/dev/null; read -r -e -i "$DEFAULT_NAME" -p "  File name : " a || a=""; printf '%s' "$a")
+    [[ -n "$ans_name" ]] && RECORDS_NAME="${ans_name##*/}"
+  fi
 fi
 
 # ---------------------------------------------------------------- colours
@@ -201,6 +213,11 @@ render_report() {   # reads $RECORDS; colours follow current set_colors state
 }
 
 # ---------------------------------------------------------------- main
+if [[ "$SAVE" == no ]]; then
+  # Not saving: work in a throwaway folder that is removed on exit
+  OUT=$(mktemp -d) || { echo "Cannot create temp folder" >&2; exit 1; }
+  trap 'rm -rf -- "$OUT"' EXIT
+fi
 mkdir -p "$OUT" || { echo "Cannot create $OUT" >&2; exit 1; }
 RECORDS="$OUT/$RECORDS_NAME"
 : > "$RECORDS"
@@ -214,5 +231,9 @@ render_report > "$OUT/report.txt"
 if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then set_colors on; fi
 render_report
 
-printf '  Saved to %s/\n    %s   plain prefixed records\n    report.txt   readable report\n    host_all.txt, dig_any.txt   raw output\n\n' \
-  "$OUT" "$RECORDS_NAME"
+if [[ "$SAVE" == yes ]]; then
+  printf '  Saved to %s/\n    %s   plain prefixed records\n    report.txt   readable report\n    host_all.txt, dig_any.txt   raw output\n\n' \
+    "$OUT" "$RECORDS_NAME"
+else
+  printf '  Output was not saved (screen only).\n\n'
+fi

@@ -54,14 +54,14 @@ If you choose to save, the folder and filename prompts are pre-filled with a sug
 
 ```bash
 ./dns_enum/dns_enum.sh                          # interactive
-./dns_enum/dns_enum.sh example.com              # asks only where to save
+./dns_enum/dns_enum.sh example.com              # asks whether/where to save
 ./dns_enum/dns_enum.sh example.com raw/dns      # no prompts
 TARGET=example.com ./dns_enum/dns_enum.sh
 ```
 
 Queries A, AAAA, MX, NS, TXT, CNAME, SOA and CAA, runs `host -t any` and `dig ANY`, then attempts an AXFR zone transfer against every authoritative nameserver. Every record line is prefixed with its type (`A:`, `MX:` and so on), which makes the output easy to `grep`. Domain names only; IP addresses are rejected.
 
-Output (default folder `raw/dns/`): `records.txt`, `report.txt`, `host_all.txt`, `dig_any.txt`.
+Saving is optional: the tool asks whether to save, then asks for a folder and file name pre-filled with suggestions (`raw/dns/` and `<domain>_records.txt`); press Tab to complete folder names. Saved files: the records file, `report.txt`, `host_all.txt`, `dig_any.txt`.
 
 A successful AXFR is a serious misconfiguration: it hands out the entire zone. Most servers refuse it, and the report says so per nameserver.
 
