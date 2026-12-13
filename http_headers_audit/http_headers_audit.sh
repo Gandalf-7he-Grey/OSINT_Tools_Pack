@@ -9,6 +9,7 @@ set -uo pipefail
 
 VERSION="4.0"
 OUTFILE=""
+SAVE=""      # "" = ask (interactive) / default path (non-interactive), 1 = save, 0 = don't save
 FOLLOW=0
 TIMEOUT=10
 DOMAIN=""; DPORT=""
@@ -38,7 +39,9 @@ Passive HTTP fingerprinting. Performs:
   1. Fetch HTTPS and HTTP response headers
   2. Check whether HTTP redirects to HTTPS (and how)
   3. Audit security headers (present / missing + risk and impact)
-Everything is saved to a single report file.
+Optionally everything is saved to a single report file. In interactive mode you
+are asked whether to save it, then for a directory and file name (defaults are
+suggested; press Tab to complete folder names).
 
 Custom ports:
   Append :PORT to a domain or IP, anywhere a target is accepted:
@@ -59,7 +62,9 @@ Options:
   -d, --domain NAME[:PORT]  Target domain
   -i, --ip ADDR[:PORT]      Target IP address
   -p, --port PORT           Default port for targets that have none of their own
-  -o, --output FILE         Report file (default: raw/headers/<target>_headers_report.txt)
+  -o, --output FILE         Save the report to FILE without asking
+                            (default suggestion: raw/headers/<target>_headers_report.txt)
+      --no-save             Do not save a report and do not ask
   -L, --follow              Audit the final page after following redirects
   -t, --timeout SEC         Request timeout in seconds (default: $TIMEOUT)
   -k, --insecure            Ignore TLS certificate errors (always on for IP targets)
@@ -157,7 +162,8 @@ while [[ $# -gt 0 ]]; do
     -p|--port)    [[ $# -ge 2 ]] || die "$1 needs a value"
                   valid_port "$2" || die "Invalid port: $2 (must be 1-65535)"
                   DEFAULT_PORT=$((10#$2)); shift 2 ;;
-    -o|--output)  [[ $# -ge 2 ]] || die "$1 needs a value"; OUTFILE="$2"; shift 2 ;;
+    -o|--output)  [[ $# -ge 2 ]] || die "$1 needs a value"; OUTFILE="$2"; SAVE=1; shift 2 ;;
+    --no-save)    SAVE=0; shift ;;
     -t|--timeout) [[ $# -ge 2 ]] || die "$1 needs a value"; TIMEOUT="$2"; shift 2 ;;
     -L|--follow)  FOLLOW=1; shift ;;
     -k|--insecure) INSECURE=(-k); shift ;;
@@ -178,10 +184,33 @@ fi
 INTERACTIVE=0; [[ -t 0 && -t 1 ]] && INTERACTIVE=1
 
 # ─── interactive helpers ───────────────────────────────────────────────────
-confirm() {   # confirm "question"  -> 0 if yes (default: no)
-  local ans
-  read -rp "$1 [y/N]: " ans
-  [[ "$ans" =~ ^[Yy] ]]
+confirm() {   # confirm "question" [y|n]  -> 0 if yes (default answer: n)
+  local ans def="${2:-n}"
+  if [[ "$def" == y ]]; then
+    read -rp "$1 [Y/n]: " ans
+    [[ ! "$ans" =~ ^[Nn] ]]
+  else
+    read -rp "$1 [y/N]: " ans
+    [[ "$ans" =~ ^[Yy] ]]
+  fi
+}
+
+# Ask for a directory and file name with readline (Tab completes folder names).
+ask_output_path() {
+  local dir name path
+  echo "${D}Tip: type the first letters of a folder name and press Tab to complete it.${N}"
+  while true; do
+    read -erp "Save directory: " -i "$DEFAULT_DIR" dir
+    dir="${dir/#\~/$HOME}"; dir="${dir:-.}"
+    read -erp "File name: " -i "$DEFAULT_NAME" name
+    if [[ -z "$name" ]]; then echo "${R}File name cannot be empty.${N}"; continue; fi
+    path="${dir%/}/$name"
+    if [[ -d "$path" ]]; then echo "${R}$path is a directory.${N}"; continue; fi
+    if [[ -e "$path" ]] && ! confirm "$path already exists. Overwrite?"; then continue; fi
+    [[ -d "$dir" ]] || echo "${D}Directory $dir will be created.${N}"
+    OUTFILE="$path"
+    return 0
+  done
 }
 
 menu() {      # menu "title" items...  -> sets CHOICE (empty = skipped)
@@ -306,11 +335,28 @@ elif [[ -n "$DOMAIN" && -z "$IP" ]]; then
   fi
 fi
 
-if [[ -z "$OUTFILE" ]]; then
-  if [[ -n "$DOMAIN" ]]; then BASE="$DOMAIN${DPORT:+_$DPORT}"; else BASE="$IP${IPORT:+_$IPORT}"; fi
-  OUTFILE="raw/headers/${BASE//:/_}_headers_report.txt"
+if [[ -n "$DOMAIN" ]]; then BASE="$DOMAIN${DPORT:+_$DPORT}"; else BASE="$IP${IPORT:+_$IPORT}"; fi
+DEFAULT_DIR="raw/headers"
+DEFAULT_NAME="${BASE//:/_}_headers_report.txt"
+
+if [[ -n "$OUTFILE" ]]; then
+  SAVE=1                                   # -o given: save there, no questions
+elif [[ "$SAVE" == "0" ]]; then
+  :                                        # --no-save
+elif [[ $INTERACTIVE -eq 1 ]]; then
+  echo
+  if confirm "Save the report to a file?" y; then
+    ask_output_path; SAVE=1
+  else
+    SAVE=0
+  fi
+else
+  OUTFILE="$DEFAULT_DIR/$DEFAULT_NAME"; SAVE=1   # no terminal: keep the default save
 fi
-mkdir -p "$(dirname "$OUTFILE")" || die "Cannot create directory for $OUTFILE"
+
+if [[ "$SAVE" == "1" ]]; then
+  mkdir -p "$(dirname "$OUTFILE")" || die "Cannot create directory for $OUTFILE"
+fi
 
 # ─── report ────────────────────────────────────────────────────────────────
 LINE="────────────────────────────────────────────────────────────────────────"
@@ -412,11 +458,15 @@ report() {
   for t in "${TARGETS[@]}"; do audit_host "${t%%|*}" "${t#*|}"; done
 
   section "Done"
-  printf '  Report saved to: %s\n\n' "$OUTFILE"
+  if [[ "$SAVE" == "1" ]]; then printf '  Report saved to: %s\n\n' "$OUTFILE"
+  else printf '  Report not saved.\n\n'; fi
 }
 
-tmp=$(mktemp) || die "mktemp failed"
-trap 'rm -f "$tmp"' EXIT
-
-report | tee "$tmp"
-sed $'s/\x1b\\[[0-9;]*m//g' "$tmp" > "$OUTFILE"
+if [[ "$SAVE" == "1" ]]; then
+  tmp=$(mktemp) || die "mktemp failed"
+  trap 'rm -f "$tmp"' EXIT
+  report | tee "$tmp"
+  sed $'s/\x1b\\[[0-9;]*m//g' "$tmp" > "$OUTFILE"
+else
+  report
+fi

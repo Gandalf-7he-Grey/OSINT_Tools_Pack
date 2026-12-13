@@ -83,10 +83,13 @@ A successful AXFR is a serious misconfiguration: it hands out the entire zone. M
 | `-d, --domain NAME[:PORT]` | Target domain |
 | `-i, --ip ADDR[:PORT]` | Target IP address (IPv6 needs brackets with a port: `[::1]:8443`) |
 | `-p, --port PORT` | Default port for targets that have none of their own |
-| `-o, --output FILE` | Report file (default `raw/headers/<target>_headers_report.txt`) |
+| `-o, --output FILE` | Save the report to FILE without asking (suggested default `raw/headers/<target>_headers_report.txt`) |
+| `--no-save` | Do not save a report and do not ask |
 | `-L, --follow` | Audit the final page after following redirects |
 | `-t, --timeout SEC` | Request timeout, default 10 |
 | `-k, --insecure` | Ignore TLS certificate errors (always on for IP targets) |
+
+Saving: in interactive mode the tool asks whether to save the report, then asks for a directory and a file name, with defaults prefilled. Press Tab in the directory field to complete folder names. With no terminal (piped, cron) it saves to the default path unless you pass `--no-save`.
 
 The report has four sections, with the findings first: an audit of eight security headers (HSTS, CSP, X-Frame-Options, X-Content-Type-Options, Referrer-Policy, Permissions-Policy, COOP, COEP) with a risk rating and impact for each missing one, then the raw HTTPS response headers, the raw HTTP response headers, and the HTTP to HTTPS redirect verdict (301/308 good, 302/307 temporary, 200 means no HTTPS enforcement).
 
