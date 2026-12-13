@@ -338,32 +338,7 @@ audit_host() {
 
   printf '\n%s▶ TARGET: %s%s\n' "$B" "$label" "$N"
 
-  section "1. HTTPS response headers  (https://$label)"
-  if [[ -n "$https_hdrs" ]]; then printf '%s\n' "$https_hdrs" | sed '/^$/d;s/^/  /'
-  else printf '  %sNo response%s\n' "$R" "$N"; fi
-
-  section "2. HTTP response headers  (http://$label)"
-  if [[ -n "$http_hdrs" ]]; then printf '%s\n' "$http_hdrs" | sed '/^$/d;s/^/  /'
-  else printf '  %sNo response%s\n' "$R" "$N"; fi
-
-  section "3. HTTP → HTTPS redirect check"
-  [[ -n "$port" ]] && printf '  %s(custom port %s: both schemes tried on this port only)%s\n' "$D" "$port" "$N"
-  if [[ -z "$http_hdrs" ]]; then
-    printf '  HTTP not reachable (no response).\n'
-  else
-    status=$(head -n1 <<<"$http_hdrs")
-    location=$(grep -i '^location:' <<<"$http_hdrs" | head -n1)
-    code=$(awk 'NR==1{print $2}' <<<"$status")
-    case "$code" in
-      301|308) verdict="${G}Permanent redirect (good if it points to HTTPS)${N}" ;;
-      302|303|307) verdict="${Y}Temporary redirect (prefer 301/308 + HSTS)${N}" ;;
-      200) verdict="${R}HTTP served without redirect (no HTTPS enforcement)${N}" ;;
-      *) verdict="${Y}Unexpected status $code — review manually${N}" ;;
-    esac
-    printf '  Status   : %s\n  Location : %s\n  Verdict  : %s\n' "$status" "${location:-<none>}" "$verdict"
-  fi
-
-  section "4. Security headers audit"
+  section "1. Security headers audit"
   if [[ $FOLLOW -eq 1 ]]; then
     audit_src=$(curl -L "${opts[@]}" "https://$url_host" | tr -d '\r') || true
     audit_src=$(awk 'BEGIN{RS="\n\n"; ORS="\n"} NF{last=$0} END{print last}' <<<"$audit_src")
@@ -396,6 +371,31 @@ audit_host() {
     done
     printf '\n  %s✔ Present: %d%s    %s✘ Missing: %d%s    Total checked: %d\n' \
       "$G" "$present" "$N" "$R" "$missing" "$N" "${#SECURITY_HEADERS[@]}"
+  fi
+
+  section "2. HTTPS response headers  (https://$label)"
+  if [[ -n "$https_hdrs" ]]; then printf '%s\n' "$https_hdrs" | sed '/^$/d;s/^/  /'
+  else printf '  %sNo response%s\n' "$R" "$N"; fi
+
+  section "3. HTTP response headers  (http://$label)"
+  if [[ -n "$http_hdrs" ]]; then printf '%s\n' "$http_hdrs" | sed '/^$/d;s/^/  /'
+  else printf '  %sNo response%s\n' "$R" "$N"; fi
+
+  section "4. HTTP → HTTPS redirect check"
+  [[ -n "$port" ]] && printf '  %s(custom port %s: both schemes tried on this port only)%s\n' "$D" "$port" "$N"
+  if [[ -z "$http_hdrs" ]]; then
+    printf '  HTTP not reachable (no response).\n'
+  else
+    status=$(head -n1 <<<"$http_hdrs")
+    location=$(grep -i '^location:' <<<"$http_hdrs" | head -n1)
+    code=$(awk 'NR==1{print $2}' <<<"$status")
+    case "$code" in
+      301|308) verdict="${G}Permanent redirect (good if it points to HTTPS)${N}" ;;
+      302|303|307) verdict="${Y}Temporary redirect (prefer 301/308 + HSTS)${N}" ;;
+      200) verdict="${R}HTTP served without redirect (no HTTPS enforcement)${N}" ;;
+      *) verdict="${Y}Unexpected status $code — review manually${N}" ;;
+    esac
+    printf '  Status   : %s\n  Location : %s\n  Verdict  : %s\n' "$status" "${location:-<none>}" "$verdict"
   fi
 }
 

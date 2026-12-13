@@ -88,7 +88,7 @@ A successful AXFR is a serious misconfiguration: it hands out the entire zone. M
 | `-t, --timeout SEC` | Request timeout, default 10 |
 | `-k, --insecure` | Ignore TLS certificate errors (always on for IP targets) |
 
-The report has four sections: HTTPS response headers, HTTP response headers, the HTTP to HTTPS redirect verdict (301/308 good, 302/307 temporary, 200 means no HTTPS enforcement), and an audit of eight security headers (HSTS, CSP, X-Frame-Options, X-Content-Type-Options, Referrer-Policy, Permissions-Policy, COOP, COEP) with a risk rating and impact for each missing one.
+The report has four sections, with the findings first: an audit of eight security headers (HSTS, CSP, X-Frame-Options, X-Content-Type-Options, Referrer-Policy, Permissions-Policy, COOP, COEP) with a risk rating and impact for each missing one, then the raw HTTPS response headers, the raw HTTP response headers, and the HTTP to HTTPS redirect verdict (301/308 good, 302/307 temporary, 200 means no HTTPS enforcement).
 
 Custom ports: a port given for one target is reused for the target discovered from it (for example a domain found on `203.0.113.10:8080` is audited on 8080). On a custom port both `http://` and `https://` are tried on that same port, so the redirect check only reflects that port. If HTTPS gets no answer, the security-header audit falls back to the plain-HTTP response and says so (HSTS only applies over HTTPS).
 
