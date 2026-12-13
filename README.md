@@ -42,13 +42,13 @@ Every script supports `-h` / `--help` for the full option list.
 
 ```bash
 ./subdomain_enum/subdomain_enum.sh                   # interactive
-./subdomain_enum/subdomain_enum.sh example.com       # asks only where to save
+./subdomain_enum/subdomain_enum.sh example.com       # asks whether and where to save
 ./subdomain_enum/subdomain_enum.sh example.com raw   # no prompts
 ```
 
 Queries `crt.sh` for every certificate issued to `*.<domain>`, then removes wildcards, lower-cases names, drops entries outside the target domain and de-duplicates. Failed or empty crt.sh responses are retried because the service is often overloaded. Nothing is sent to the target, but only names that appeared on a public certificate are found, so the list is never complete.
 
-Output (default folder `raw/`): `subdomains.txt` (one per line), `report.txt`, `crtsh_raw.json`.
+If you choose to save, the folder and filename prompts are pre-filled with a suggestion (`raw/` and `<domain>_subdomains.txt`) and Tab completes folder names. Saved files: the subdomain list (one per line), `report.txt`, `crtsh_raw.json`.
 
 ### DNS enumeration
 

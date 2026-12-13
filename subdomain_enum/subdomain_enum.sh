@@ -15,9 +15,12 @@ ARGUMENTS
   target       Domain name (example.com). A pasted URL is cleaned automatically.
                If omitted, the script asks for the domain (the TARGET
                environment variable is also honoured).
-  output_dir   Folder to save results in. If omitted, the script asks for the
-               folder and a filename; pressing Enter on both uses the defaults
-               (raw and subdomains.txt).
+  output_dir   Folder to save results in. If given, results are saved there
+               with no questions asked. If omitted, the script asks whether
+               you want to save at all; if yes, it asks for the folder and a
+               filename. Both fields are pre-filled with a suggestion
+               (raw and <domain>_subdomains.txt): press Enter to accept or
+               edit it. Press Tab while typing a folder to complete names.
 
 OPTIONS
   -h, --help   Show this help and exit.
@@ -34,14 +37,14 @@ SCREEN OUTPUT
   A report with the unique subdomains and a summary line. Colours are used
   only on a terminal; set NO_COLOR=1 to disable them.
 
-OUTPUT FILES (in the output folder)
-  <filename>        One subdomain per line, sorted (default: subdomains.txt)
+OUTPUT FILES (only if you choose to save; in the output folder)
+  <filename>        One subdomain per line, sorted (suggested: <domain>_subdomains.txt)
   report.txt        The same readable report shown on screen, without colours
   crtsh_raw.json    Raw crt.sh response
 
 EXAMPLES
   ./subdomain_enum.sh                          # interactive
-  ./subdomain_enum.sh example.com              # asks only where to save
+  ./subdomain_enum.sh example.com              # asks whether/where to save
   ./subdomain_enum.sh example.com raw          # no prompts at all
   TARGET=example.com ./subdomain_enum.sh
 
@@ -79,13 +82,22 @@ if [[ ! "$TARGET" =~ ^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$ ]]; then
   exit 1
 fi
 
-# Ask where to save (Enter = defaults: raw and subdomains.txt); skipped if output_dir was passed as an argument
-RESULT_NAME="subdomains.txt"
+# Ask whether to save. Passing output_dir as an argument means "save there, no questions".
+# The folder and filename prompts are pre-filled with a suggestion (edit it or press Enter),
+# and Tab completes folder names (readline).
+SAVE=1
+RESULT_NAME="${TARGET}_subdomains.txt"
 if [[ -z "${2:-}" ]]; then
-  read -rp "Save output to which folder? [${OUT}]: " ans_dir || ans_dir=""
-  read -rp "Output filename? [${RESULT_NAME}]: " ans_name || ans_name=""
-  [[ -n "$ans_dir" ]] && OUT="${ans_dir/#\~/$HOME}"
-  [[ -n "$ans_name" ]] && RESULT_NAME="${ans_name##*/}"
+  read -rp "Save output to a file? [Y/n]: " ans_save || ans_save=""
+  case "${ans_save,,}" in
+    n|no) SAVE=0 ;;
+    *)
+      read -e -i "$OUT" -rp "Folder (Tab completes): " ans_dir || ans_dir=""
+      read -e -i "$RESULT_NAME" -rp "Filename: " ans_name || ans_name=""
+      [[ -n "$ans_dir" ]] && OUT="${ans_dir/#\~/$HOME}"
+      [[ -n "$ans_name" ]] && RESULT_NAME="${ans_name##*/}"
+      ;;
+  esac
 fi
 
 # ---------------------------------------------------------------- colours
@@ -158,9 +170,15 @@ render_report() {   # reads $RESULT; colours follow current set_colors state
 }
 
 # ---------------------------------------------------------------- main
-mkdir -p "$OUT" || { echo "Cannot create $OUT" >&2; exit 1; }
-RESULT="$OUT/$RESULT_NAME"
-RAW_JSON="$OUT/crtsh_raw.json"
+if (( SAVE )); then
+  WORK="$OUT"
+  mkdir -p "$WORK" || { echo "Cannot create $WORK" >&2; exit 1; }
+else
+  WORK=$(mktemp -d) || { echo "Cannot create temp dir" >&2; exit 1; }
+  trap 'rm -rf "$WORK"' EXIT
+fi
+RESULT="$WORK/$RESULT_NAME"
+RAW_JSON="$WORK/crtsh_raw.json"
 
 if ! fetch_crtsh; then
   [[ -t 1 ]] && printf '\r\e[K'
@@ -172,11 +190,17 @@ progress "processing results"
 extract_subdomains > "$RESULT"
 [[ -t 1 ]] && printf '\r\e[K'
 
-set_colors off
-render_report > "$OUT/report.txt"
+if (( SAVE )); then
+  set_colors off
+  render_report > "$WORK/report.txt"
+fi
 
-if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then set_colors on; fi
+if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then set_colors on; else set_colors off; fi
 render_report
 
-printf '  Saved to %s/\n    %s   one subdomain per line\n    report.txt   readable report\n    crtsh_raw.json   raw crt.sh response\n\n' \
-  "$OUT" "$RESULT_NAME"
+if (( SAVE )); then
+  printf '  Saved to %s/\n    %s   one subdomain per line\n    report.txt   readable report\n    crtsh_raw.json   raw crt.sh response\n\n' \
+    "$WORK" "$RESULT_NAME"
+else
+  printf '  Output not saved.\n\n'
+fi
